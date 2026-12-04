@@ -1,0 +1,19 @@
+出力ファイル名,モデル,話者,テキスト,言語,スタイル,スタイルの強さ,話速,テンポの緩急,Noise,NoiseW,音高(1以外では音質劣化),抑揚(1以外では音質劣化),次のテキストとの間の無音
+JVNV_M1_MSG001,jvnv-M1-jp,jvnv-M1-jp,あの戦いが昨日のことのようです,JP,Disgust,5,1,0.2,0.6,0.8,1,1,0.5
+JVNV_M2_MSG001,jvnv-M2-jp,jvnv-M2-jp,僕は本当に怒っているんだ！,JP,Angry,,,,,,,,
+JVNV_F1_MSG001,jvnv-F1-jp,jvnv-F1-jp,うれしい！たのしい！大好き！,JP,Happy,,,,,,,,
+JVNV_F2_MSG001,jvnv-F2-jp,jvnv-F2-jp,"昨日、
+お昼ごはんのおにぎりを穴に落としてしまいました…",JP,Sad,,,,,,,,
+KINA_MSG001,kina_f,kina_f,Would you like some flowers?,EN,Neutral,,,,,,,,
+KINA_MSG002,kina_f,kina_f,I'm so mad at you!,EN,Neutral,,,,,,,,
+KINA_MSG003,kina_f,kina_f,I am so happy to be surrounded by so many pizzas!,EN,Neutral,,,,,,,,
+KINA_MSG004,kina_f,kina_f,I think I lost my house key.,EN,Neutral,,,,,,,,
+motoi_MSG001,motoi_v4,motoi_v4,あの戦いが昨日のことのようです,JP,11_Sad_Natural,5,1,0.2,0.6,0.8,1,1,0.5
+motoi_MSG002,motoi_v4,motoi_v4,僕は本当に怒っているんだ！,JP,01_Anger_High,,,,,,,,
+motoi_MSG004,motoi_v4,motoi_v4,"昨日、
+お昼ごはんのおにぎりを穴に落としてしまいました…",JP,12_Sad_Low,,,,,,,,
+usami_MSG001,usami_v3,usami_v3,あの戦いが昨日のことのようです,JP,11_Sad_Natural,5,1,0.2,0.6,0.8,1,1,0.5
+usami_MSG002,usami_v3,usami_v3,"昨日、
+お昼ごはんのおにぎりを穴に落としてしまいました…",JP,12_Sad_Low,,,,,,,,
+usami_MSG004,usami_v3,usami_v3,I think I lost my house key.,EN,07_Happy_High,,,,,,,,
+kato_MSG001,kato_v4,kato_v4,うれしい！たのしい！大好き！,JP,07_Happy_High,,,,,,,,

@@ -1,0 +1,10 @@
+[project]
+name = "sbv2-web"
+version = "0.1.0"
+description = "Style-Bert-VITS2 Web Application"
+readme = "README.md"
+requires-python = "==3.10.11"
+dependencies = []
+
+[dependencies-groups]
+dev = []
