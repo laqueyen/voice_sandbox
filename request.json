@@ -1,0 +1,12 @@
+{
+  "project_id": "project-a",
+  "text": "今日は、ほげぴよぷにです。",
+  "dictionary": [
+    {
+      "surface": "ほげぴよぷに",
+      "reading": "リクエストワン",
+      "accent_type": 1,
+      "tone": [1, 1, 0, 1, 0, 0, 1]
+    }
+  ]
+}
