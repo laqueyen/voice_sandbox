@@ -3,6 +3,7 @@ name = "voice-sandbox"
 version = "0.1.0"
 requires-python = ">=3.11"
 dependencies = [
+    "huggingface-hub",
     "numpy<2",
     "pyopenjtalk-dict",
     "setuptools<81",

@@ -12,6 +12,13 @@ uv run main.py request2.json
 辞書は`dict_data/default.csv`、`dict_data/{project_id}.csv`、リクエスト内の
 `dictionary`の順に読み込み、同じ`surface`があれば後から読み込んだ内容を優先します。
 
+モデルは`ModelManager(model_dir, device="cpu", max_cache_size=1)`で管理します。
+`list_models()`で一覧を取得し、`load_model()`にはモデル名またはモデルファイルを指定します。
+キャッシュ上限を超えるとアクセス頻度の低いモデルを解放し、同頻度の場合は古いアクセスから退避します。
+`reload()`はモデル一覧を再取得し、キャッシュを空にします。CLI/APIでは起動中にこのインスタンスを1つ保持します。
+`download_jvnv_models()`と`download_japanese_bert()`で各モデルを明示的にダウンロードできます。
+モデル管理クラスは自動ではダウンロードせず、必要なタイミングでアプリから呼び出します。
+
 CSVの列とリクエスト項目は`surface,reading,pronunciation,accent_type,tone`です。
 `reading`は読みとして必須で、ひらがな・カタカナを指定できます。`pronunciation`は
 省略可能で、省略時は`reading`を発音にも使います。`accent_type`は省略時に`0`（平板型）

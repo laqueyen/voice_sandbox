@@ -18,7 +18,9 @@ from style_bert_vits2.nlp.japanese.mora_list import MORA_KATA_TO_MORA_PHONEMES
 from style_bert_vits2.nlp.japanese.normalizer import normalize_text
 from style_bert_vits2.nlp.symbols import PUNCTUATIONS
 import style_bert_vits2.nlp.japanese.g2p as japanese_g2p
-from style_bert_vits2.tts_model import TTSModel, TTSModelHolder
+from style_bert_vits2.tts_model import TTSModel
+
+from model_manager import ModelManager
 
 
 BASE_DIR = Path(__file__).resolve().parent
@@ -65,7 +67,8 @@ def main() -> None:
         if not effective_entries:
             raise ValueError("default.csvとプロジェクト辞書に辞書項目がありません")
 
-        model = find_model()
+        model_manager = ModelManager(MODEL_DIR, device="cpu")
+        model = model_manager.load_model(MODEL_NAME)
         load_japanese_bert()
 
         with tempfile.TemporaryDirectory(prefix="project-dictionaries-") as temp_dir:
@@ -376,30 +379,6 @@ def build_phone_tones(
     ):
         raise RuntimeError("文全体の単語・音素の対応付けに失敗しました")
     return phones, tones, applied
-
-
-def find_model() -> TTSModel:
-    if not MODEL_DIR.exists():
-        raise RuntimeError(
-            "モデルが見つかりません。先に uv run dl-jvnv-models.py を実行してください"
-        )
-
-    model_holder = TTSModelHolder(MODEL_DIR, "cpu")
-
-    if MODEL_NAME not in model_holder.model_names:
-        raise RuntimeError(
-            f"モデルが見つかりません。先に uv run dl-jvnv-models.py を実行してください"
-        )
-
-    model_path = model_holder.model_files_dict[MODEL_NAME][0]
-    model = TTSModel(
-        model_path=model_path,
-        config_path=MODEL_DIR / MODEL_NAME / "config.json",
-        style_vec_path=MODEL_DIR / MODEL_NAME / "style_vectors.npy",
-        device="cpu",
-    )
-    model.load()
-    return model
 
 
 def load_japanese_bert() -> None:

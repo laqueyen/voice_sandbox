@@ -1747,6 +1747,7 @@ name = "voice-sandbox"
 version = "0.1.0"
 source = { virtual = "." }
 dependencies = [
+    { name = "huggingface-hub" },
     { name = "numpy" },
     { name = "pyopenjtalk-dict" },
     { name = "setuptools" },
@@ -1755,6 +1756,7 @@ dependencies = [
 
 [package.metadata]
 requires-dist = [
+    { name = "huggingface-hub" },
     { name = "numpy", specifier = "<2" },
     { name = "pyopenjtalk-dict" },
     { name = "setuptools", specifier = "<81" },

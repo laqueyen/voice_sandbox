@@ -1,25 +1,19 @@
-from huggingface_hub import snapshot_download
+from pathlib import Path
 
 
-VOICE_MODEL_REPO = "litagin/style_bert_vits2_jvnv"
-BERT_MODEL_REPO = "ku-nlp/deberta-v2-large-japanese-char-wwm"
-MODEL_DIR = "model_assets"
+from model_manager import ModelManager
+
+
+BASE_DIR = Path(__file__).resolve().parent
 
 
 def main() -> None:
+    model_manager = ModelManager(BASE_DIR / "model_assets")
     print("JVNVボイスモデルをダウンロードしています...")
-    snapshot_download(
-        repo_id=VOICE_MODEL_REPO,
-        allow_patterns=[
-            "jvnv-F1-jp/config.json",
-            "jvnv-F1-jp/jvnv-F1-jp_e160_s14000.safetensors",
-            "jvnv-F1-jp/style_vectors.npy",
-        ],
-        local_dir=MODEL_DIR,
-    )
+    model_manager.download_jvnv_models()
 
     print("日本語BERTモデルをダウンロードしています...")
-    snapshot_download(repo_id=BERT_MODEL_REPO)
+    model_manager.download_japanese_bert()
     print("モデルのダウンロードが完了しました")
 
 
