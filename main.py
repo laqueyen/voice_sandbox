@@ -1,13 +1,12 @@
 import argparse
 import csv
 import json
-import re
 import subprocess
 import sys
 import tempfile
 import wave
 from pathlib import Path
-from typing import Any, TypedDict
+from typing import Any, cast
 
 import pyopenjtalk
 from numpy.typing import NDArray
@@ -20,6 +19,12 @@ from style_bert_vits2.nlp.symbols import PUNCTUATIONS
 import style_bert_vits2.nlp.japanese.g2p as japanese_g2p
 from style_bert_vits2.tts_model import TTSModel
 
+from dictionary_manager import (
+    DictionaryManager,
+    JapaneseDictionaryEntry,
+    count_mora,
+    split_mora,
+)
 from model_manager import ModelManager
 
 
@@ -28,18 +33,8 @@ MODEL_DIR = Path(__file__).resolve().parent / "model_assets"
 MODEL_NAME = "jvnv-F1-jp"
 DICT_DATA_DIR = BASE_DIR / "dict_data"
 REQUEST_PATH = BASE_DIR / "request.json"
-DEFAULT_DICTIONARY_PATH = DICT_DATA_DIR / "default.csv"
 DEFAULT_CONTEXT_ID = 1348
 DEFAULT_WORD_COST = -10000
-MORA_KEYS = tuple(sorted(MORA_KATA_TO_MORA_PHONEMES, key=len, reverse=True))
-
-
-class DictionaryEntry(TypedDict):
-    surface: str
-    reading: str
-    pronunciation: str
-    accent_type: int
-    tone: list[int] | None
 
 
 def main() -> None:
@@ -54,18 +49,24 @@ def main() -> None:
     args = parser.parse_args()
 
     try:
-        project_id, text, request_entries = load_request(args.request_path)
-        project_path = project_dictionary_path(project_id)
-        default_entries = read_dictionary_file(DEFAULT_DICTIONARY_PATH)
-        project_entries = read_dictionary_file(project_path)
-        effective_entries = {
-            **default_entries,
-            **project_entries,
-            **request_entries,
-        }
-
-        if not effective_entries:
-            raise ValueError("default.csvとプロジェクト辞書に辞書項目がありません")
+        project_id, text, raw_request_entries = load_request(args.request_path)
+        dictionary_manager = DictionaryManager(DICT_DATA_DIR)
+        request_entries = cast(
+            dict[str, JapaneseDictionaryEntry],
+            DictionaryManager.normalize_entries(
+                "JP",
+                raw_request_entries,
+                str(args.request_path),
+            ),
+        )
+        effective_entries = cast(
+            dict[str, JapaneseDictionaryEntry],
+            dictionary_manager.create_request_dictionary(
+                project_id,
+                "JP",
+                request_entries,
+            ).entries,
+        )
 
         model_manager = ModelManager(MODEL_DIR, device="cpu")
         model = model_manager.load_model(MODEL_NAME)
@@ -89,7 +90,7 @@ def main() -> None:
 
 def load_request(
     request_path: Path = REQUEST_PATH,
-) -> tuple[str, str, dict[str, DictionaryEntry]]:
+) -> tuple[str, str, object]:
     data = json.loads(request_path.read_text(encoding="utf-8"))
     if not isinstance(data, dict):
         raise ValueError(f"{request_path}のルートはJSONオブジェクトにしてください")
@@ -101,196 +102,7 @@ def load_request(
     if not isinstance(text, str) or not text.strip():
         raise ValueError(f"{request_path}にtextを指定してください")
 
-    raw_entries = data.get("dictionary", [])
-    request_entries = parse_dictionary_entries(raw_entries, str(request_path))
-    return project_id.strip(), text.strip(), request_entries
-
-
-def project_dictionary_path(project_id: str) -> Path:
-    if re.fullmatch(r"[A-Za-z0-9_-]+", project_id) is None:
-        raise ValueError(f"不正なproject_idです: {project_id}")
-
-    path = DICT_DATA_DIR / f"{project_id}.csv"
-    if not path.is_file():
-        raise FileNotFoundError(f"プロジェクト辞書がありません: {path}")
-    return path
-
-
-def read_dictionary_file(path: Path) -> dict[str, DictionaryEntry]:
-    with path.open(encoding="utf-8-sig", newline="") as file:
-        reader = csv.DictReader(file)
-        fieldnames = reader.fieldnames
-        allowed_fields = {"surface", "reading", "pronunciation", "accent_type", "tone"}
-        has_reading = fieldnames is not None and "reading" in fieldnames
-        field_order = (
-            ["surface", "reading", "pronunciation", "accent_type", "tone"]
-            if has_reading
-            else ["surface", "pronunciation", "accent_type", "tone"]
-        )
-        expected_fields = (
-            [field for field in field_order if field in fieldnames]
-            if fieldnames is not None
-            else []
-        )
-        if (
-            not fieldnames
-            or fieldnames[0] != "surface"
-            or fieldnames != expected_fields
-            or set(fieldnames or ()) - allowed_fields
-            or not ({"reading", "pronunciation"} & set(fieldnames or ()))
-        ):
-            raise ValueError(
-                f"{path}のCSVヘッダーはsurface,reading[,pronunciation]"
-                "[,accent_type][,tone]にしてください"
-            )
-        return parse_dictionary_entries(
-            [dict(row) for row in reader],
-            str(path),
-        )
-
-
-def parse_dictionary_entries(
-    raw_entries: Any, source: str
-) -> dict[str, DictionaryEntry]:
-    if not isinstance(raw_entries, list):
-        raise ValueError(f"{source}のdictionaryは配列にしてください")
-
-    entries: dict[str, DictionaryEntry] = {}
-    for index, raw_entry in enumerate(raw_entries, start=1):
-        if not isinstance(raw_entry, dict):
-            raise ValueError(f"{source}の辞書項目{index}はオブジェクトにしてください")
-
-        surface = raw_entry.get("surface")
-        if not isinstance(surface, str) or not surface.strip():
-            raise ValueError(f"{source}の辞書項目{index}にsurfaceが必要です")
-
-        if "reading" in raw_entry:
-            reading = raw_entry["reading"]
-            if not isinstance(reading, str) or not reading.strip():
-                raise ValueError(f"{source}の辞書項目{index}にreadingが必要です")
-            reading = to_katakana(reading.strip())
-            raw_pronunciation = raw_entry.get("pronunciation")
-            if raw_pronunciation is None:
-                pronunciation = reading
-            elif isinstance(raw_pronunciation, str):
-                pronunciation = (
-                    to_katakana(raw_pronunciation.strip()) or reading
-                )
-            else:
-                raise ValueError(
-                    f"{source}の辞書項目{index}のpronunciationが不正です"
-                )
-        else:
-            legacy_pronunciation = raw_entry.get("pronunciation")
-            if (
-                not isinstance(legacy_pronunciation, str)
-                or not legacy_pronunciation.strip()
-            ):
-                raise ValueError(f"{source}の辞書項目{index}にreadingが必要です")
-            reading = to_katakana(legacy_pronunciation.strip())
-            pronunciation = reading
-
-        surface = surface.strip()
-        if surface in entries:
-            raise ValueError(f"{source}にsurfaceの重複があります: {surface}")
-        count_mora(reading)
-        mora_count = count_mora(pronunciation)
-        raw_accent_type = raw_entry.get("accent_type", 0)
-        if raw_accent_type is None or raw_accent_type == "":
-            accent_type = 0
-        elif isinstance(raw_accent_type, bool):
-            raise ValueError(f"{source}の辞書項目{index}のaccent_typeが不正です")
-        elif isinstance(raw_accent_type, int):
-            accent_type = raw_accent_type
-        elif isinstance(raw_accent_type, str):
-            try:
-                accent_type = int(raw_accent_type)
-            except ValueError as error:
-                raise ValueError(
-                    f"{source}の辞書項目{index}のaccent_typeが不正です"
-                ) from error
-        else:
-            raise ValueError(f"{source}の辞書項目{index}のaccent_typeが不正です")
-        if not 0 <= accent_type <= mora_count:
-            raise ValueError(
-                f"{source}の辞書項目{index}のaccent_typeは"
-                f"0から{mora_count}の範囲で指定してください"
-            )
-        tone = parse_mora_tones(raw_entry.get("tone"), mora_count, source, index)
-        entries[surface] = {
-            "surface": surface,
-            "reading": reading,
-            "pronunciation": pronunciation,
-            "accent_type": accent_type,
-            "tone": tone,
-        }
-
-    return entries
-
-
-def to_katakana(text: str) -> str:
-    return "".join(
-        chr(ord(character) + 0x60)
-        if "\u3041" <= character <= "\u3096"
-        else character
-        for character in text
-    )
-
-
-def count_mora(pronunciation: str) -> int:
-    return len(split_mora(pronunciation))
-
-
-def split_mora(pronunciation: str) -> list[str]:
-    position = 0
-    moras = []
-    while position < len(pronunciation):
-        if pronunciation[position] == "ー":
-            moras.append("ー")
-            position += 1
-            continue
-        mora = next(
-            (
-                candidate
-                for candidate in MORA_KEYS
-                if pronunciation.startswith(candidate, position)
-            ),
-            None,
-        )
-        if mora is None:
-            raise ValueError(
-                f"読みはカタカナで指定してください: {pronunciation}"
-            )
-        position += len(mora)
-        moras.append(mora)
-    return moras
-
-
-def parse_mora_tones(
-    raw_tone: Any, mora_count: int, source: str, index: int
-) -> list[int] | None:
-    if raw_tone is None or (isinstance(raw_tone, str) and not raw_tone.strip()):
-        return None
-    if isinstance(raw_tone, str):
-        try:
-            raw_tone = json.loads(raw_tone)
-        except json.JSONDecodeError as error:
-            raise ValueError(
-                f"{source}の辞書項目{index}のtoneはJSON配列で指定してください"
-            ) from error
-    if not isinstance(raw_tone, list) or any(
-        isinstance(value, bool) or not isinstance(value, int) or value not in (0, 1)
-        for value in raw_tone
-    ):
-        raise ValueError(
-            f"{source}の辞書項目{index}のtoneは0/1の整数配列で指定してください"
-        )
-    if len(raw_tone) != mora_count:
-        raise ValueError(
-            f"{source}の辞書項目{index}のtoneは"
-            f"{mora_count}モーラ分指定してください"
-        )
-    return raw_tone
+    return project_id.strip(), text.strip(), data.get("dictionary", [])
 
 
 def mora_tones_to_phone_tones(
@@ -319,7 +131,7 @@ def mora_tones_to_phone_tones(
 
 
 def build_phone_tones(
-    text: str, entries: dict[str, DictionaryEntry]
+    text: str, entries: dict[str, JapaneseDictionaryEntry]
 ) -> tuple[list[str], list[int], bool]:
     normalized_text = normalize_text(text)
     phones, tones, word2ph = japanese_g2p.g2p(
@@ -333,7 +145,7 @@ def build_phone_tones(
     )
 
     tokenizer = bert_models.load_tokenizer(Languages.JP)
-    tone_entries: dict[str, DictionaryEntry] = {}
+    tone_entries: dict[str, JapaneseDictionaryEntry] = {}
     for entry in entries.values():
         if entry["tone"] is None:
             continue
@@ -391,10 +203,13 @@ def load_japanese_bert() -> None:
 def synthesize(
     model: TTSModel,
     text: str,
-    entries: dict[str, DictionaryEntry],
-    request_entries: dict[str, DictionaryEntry],
+    entries: dict[str, JapaneseDictionaryEntry],
+    request_entries: dict[str, JapaneseDictionaryEntry],
     temp_dir: Path,
 ) -> tuple[int, NDArray[Any]]:
+    if not entries:
+        return model.infer(text=text, language=Languages.JP)
+
     csv_path = temp_dir / "effective_dictionary.csv"
     dic_path = temp_dir / "effective_dictionary.dic"
     with csv_path.open("w", encoding="utf-8", newline="") as file:
@@ -417,7 +232,7 @@ def synthesize(
                     "*",
                     reading,
                     pronunciation,
-                    f"{entry['accent_type']}/{count_mora(pronunciation)}",
+                    f"0/{count_mora(pronunciation)}",
                     "*",
                 ]
             )

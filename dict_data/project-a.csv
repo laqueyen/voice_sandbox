@@ -1,2 +1,2 @@
-surface,reading,pronunciation,accent_type,tone
-ほげぴよぷに,テストワン,,0,
+surface,reading,pronunciation,tone,priority
+ほげぴよぷに,テストワン,,,5

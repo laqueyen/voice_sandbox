@@ -1,2 +1,2 @@
-surface,reading,pronunciation,accent_type,tone
-今日は,こんにちは,,0,
+surface,reading,pronunciation,tone,priority
+今日は,こんにちは,,,5
