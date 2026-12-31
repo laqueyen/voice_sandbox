@@ -2,7 +2,9 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 import unittest
-from unittest.mock import patch
+from unittest.mock import call, patch
+
+from style_bert_vits2.constants import Languages
 
 from model_manager import ModelManager
 
@@ -126,8 +128,13 @@ class ModelManagerTests(unittest.TestCase):
         self.assertIsNot(first, second)
         self.assertEqual(manager.cached_model_count, 0)
 
-    def test_download_methods_are_explicit_and_refresh_voice_models(self) -> None:
+    def test_jvnv_download_delegates_existing_files_to_huggingface(self) -> None:
         model_dir = self.model_dir / "not-created-yet"
+        downloaded_model_dir = model_dir / "jvnv-F1-jp"
+        downloaded_model_dir.mkdir(parents=True)
+        (downloaded_model_dir / "config.json").touch()
+        (downloaded_model_dir / "style_vectors.npy").touch()
+        (downloaded_model_dir / "jvnv-F1-jp_e160_s14000.safetensors").touch()
 
         def download(
             *,
@@ -135,41 +142,58 @@ class ModelManagerTests(unittest.TestCase):
             local_dir: Path | None = None,
             allow_patterns: list[str] | None = None,
         ) -> str:
-            if repo_id == "litagin/style_bert_vits2_jvnv":
-                assert local_dir is not None
-                assert allow_patterns is not None
-                downloaded_model_dir = local_dir / "jvnv-F1-jp"
-                downloaded_model_dir.mkdir(parents=True)
-                (downloaded_model_dir / "config.json").touch()
-                (downloaded_model_dir / "style_vectors.npy").touch()
-                (downloaded_model_dir / "jvnv-F1-jp_e160_s14000.safetensors").touch()
-                return str(local_dir)
-            return "/cache/japanese-bert"
+            assert repo_id == "litagin/style_bert_vits2_jvnv"
+            assert local_dir is not None
+            assert allow_patterns is not None
+            downloaded_model_dir = local_dir / "jvnv-F1-jp"
+            downloaded_model_dir.mkdir(parents=True, exist_ok=True)
+            (downloaded_model_dir / "config.json").touch()
+            (downloaded_model_dir / "style_vectors.npy").touch()
+            (downloaded_model_dir / "jvnv-F1-jp_e160_s14000.safetensors").touch()
+            return str(local_dir)
 
         with patch(
             "model_manager.snapshot_download",
             side_effect=download,
         ) as download_mock:
-            manager = ModelManager(model_dir)
-            self.assertEqual(manager.list_models(), [])
-            download_mock.assert_not_called()
-
-            manager.download_jvnv_models()
-            manager.download_japanese_bert()
-
-        self.assertEqual([model.name for model in manager.list_models()], ["jvnv-F1-jp"])
-        self.assertEqual(download_mock.call_count, 2)
+            ModelManager.download_jvnv_models(model_dir)
+        download_mock.assert_called_once()
         self.assertEqual(
-            download_mock.call_args_list[0].kwargs["repo_id"],
+            download_mock.call_args.kwargs["repo_id"],
             "litagin/style_bert_vits2_jvnv",
         )
         self.assertEqual(
-            download_mock.call_args_list[0].kwargs["local_dir"],
+            download_mock.call_args.kwargs["local_dir"],
             model_dir.resolve(),
         )
+
+        manager = ModelManager(model_dir)
+        self.assertEqual([model.name for model in manager.list_models()], ["jvnv-F1-jp"])
+
+    def test_bert_loading_uses_each_languages_model_and_tokenizer(self) -> None:
+        with patch("model_manager.bert_models.load_model") as model_mock, patch(
+            "model_manager.bert_models.load_tokenizer"
+        ) as tokenizer_mock:
+            ModelManager.load_japanese_bert()
+            ModelManager.load_english_bert()
+            ModelManager.load_japanese_bert_tokenizer()
+            ModelManager.load_english_bert_tokenizer()
+
         self.assertEqual(
-            download_mock.call_args_list[1].kwargs["repo_id"],
-            "ku-nlp/deberta-v2-large-japanese-char-wwm",
+            model_mock.call_args_list,
+            [
+                call(Languages.JP, "ku-nlp/deberta-v2-large-japanese-char-wwm"),
+                call(Languages.EN, "microsoft/deberta-v3-large"),
+            ],
+        )
+        self.assertEqual(
+            tokenizer_mock.call_args_list,
+            [
+                call(Languages.JP, "ku-nlp/deberta-v2-large-japanese-char-wwm"),
+                call(Languages.EN, "microsoft/deberta-v3-large"),
+                call(Languages.JP, "ku-nlp/deberta-v2-large-japanese-char-wwm"),
+                call(Languages.EN, "microsoft/deberta-v3-large"),
+            ],
         )
 
 

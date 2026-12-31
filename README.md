@@ -23,8 +23,9 @@ uv run main.py request2.json
 `list_models()`で一覧を取得し、`load_model()`にはモデル名またはモデルファイルを指定します。
 キャッシュ上限を超えるとアクセス頻度の低いモデルを解放し、同頻度の場合は古いアクセスから退避します。
 `reload()`はモデル一覧を再取得し、キャッシュを空にします。CLI/APIでは起動中にこのインスタンスを1つ保持します。
-`download_jvnv_models()`と`download_japanese_bert()`で各モデルを明示的にダウンロードできます。
-モデル管理クラスは自動ではダウンロードせず、必要なタイミングでアプリから呼び出します。
+`ModelManager.download_jvnv_models(model_dir)`でJVNVモデルをインスタンス化せずにダウンロードできます。
+`load_japanese_bert()`と`load_english_bert()`は対応するBERTモデルとトークナイザーをロードし、`load_japanese_bert_tokenizer()`と`load_english_bert_tokenizer()`はトークナイザーのみロードします。
+BERTはロード時にStyle-Bert-VITS2がHugging Face Hubから取得し、Hubのキャッシュを利用します。JVNVモデルを既存の`ModelManager`で使う場合は、ダウンロード後に`reload()`を呼び出してください。
 
 日本語辞書項目は`surface,reading,pronunciation,tone,priority`で、`reading`は必須、
 `pronunciation`は省略時に`reading`を使い、`priority`は既定値5です。`tone`は任意の

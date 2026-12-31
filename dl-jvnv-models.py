@@ -8,13 +8,10 @@ BASE_DIR = Path(__file__).resolve().parent
 
 
 def main() -> None:
-    model_manager = ModelManager(BASE_DIR / "model_assets")
     print("JVNVボイスモデルをダウンロードしています...")
-    model_manager.download_jvnv_models()
+    ModelManager.download_jvnv_models(BASE_DIR / "model_assets")
 
-    print("日本語BERTモデルをダウンロードしています...")
-    model_manager.download_japanese_bert()
-    print("モデルのダウンロードが完了しました")
+    print("JVNVボイスモデルのダウンロードが完了しました")
 
 
 if __name__ == "__main__":
