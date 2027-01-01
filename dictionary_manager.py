@@ -1,4 +1,7 @@
+from __future__ import annotations
+
 import csv
+from collections import OrderedDict
 from collections.abc import Mapping
 from copy import deepcopy
 from dataclasses import dataclass
@@ -8,10 +11,24 @@ from pathlib import Path
 import re
 import tempfile
 from threading import RLock
-from typing import Literal, TypedDict, cast
+from typing import (
+    Any,
+    Callable,
+    Literal,
+    TYPE_CHECKING,
+    TypedDict,
+    cast,
+    overload,
+)
+from weakref import ref
+
+import pyopenjtalk
 
 from style_bert_vits2.constants import Languages
 from style_bert_vits2.nlp.japanese.mora_list import MORA_KATA_TO_MORA_PHONEMES
+
+if TYPE_CHECKING:
+    from tone_generator import ToneGenerator
 
 
 DictionaryLanguage = Literal["JP", "EN"]
@@ -38,9 +55,21 @@ class EnglishDictionaryEntry(TypedDict):
 
 
 DictionaryEntry = JapaneseDictionaryEntry | EnglishDictionaryEntry
+JapaneseDictionaryEntries = (
+    list[JapaneseDictionaryEntry] | Mapping[str, JapaneseDictionaryEntry]
+)
+EnglishDictionaryEntries = (
+    list[EnglishDictionaryEntry] | Mapping[str, EnglishDictionaryEntry]
+)
 MORA_KEYS = tuple(sorted(MORA_KATA_TO_MORA_PHONEMES, key=len, reverse=True))
 LANGUAGES: tuple[DictionaryLanguage, ...] = ("JP", "EN")
 PROJECT_ID_PATTERN = re.compile(r"[A-Za-z0-9_-]+")
+DICTIONARY_SUFFIX: dict[DictionaryLanguage, str] = {
+    "JP": "jp",
+    "EN": "en",
+}
+OPENJTALK_CONTEXT_ID = 1348
+OPENJTALK_WORD_COST = -10000
 
 
 @dataclass(frozen=True)
@@ -56,19 +85,72 @@ class Dictionary:
         return deepcopy(self._entries)
 
 
+@dataclass(frozen=True)
+class OpenJTalkDictionary:
+    dictionary: Dictionary
+    instance: Any | None
+    dic_path: Path | None
+
+    @property
+    def language(self) -> DictionaryLanguage:
+        return self.dictionary.language
+
+    @property
+    def entries(self) -> dict[str, DictionaryEntry]:
+        return self.dictionary.entries
+
+
 class DictionaryManager:
-    def __init__(self, dictionary_dir: Path) -> None:
+    def __init__(
+        self,
+        dictionary_dir: Path,
+        cache_count: int = 10,
+    ) -> None:
+        if (
+            isinstance(cache_count, bool)
+            or not isinstance(cache_count, int)
+            or cache_count < 0
+        ):
+            raise ValueError("cache_countは0以上の整数で指定してください")
         self.dictionary_dir = Path(dictionary_dir).expanduser().resolve()
+        self.cache_count = cache_count
         self._lock = RLock()
+        self._openjtalk_dir = tempfile.TemporaryDirectory(
+            prefix="dictionary-manager-openjtalk-"
+        )
         self._default_layers: dict[
             DictionaryLanguage, dict[str, DictionaryEntry]
         ] = {}
         self._default_cache: dict[DictionaryLanguage, Dictionary] = {}
+        self._default_openjtalk_cache: dict[
+            DictionaryLanguage, OpenJTalkDictionary
+        ] = {}
         self._project_layers: dict[
             tuple[str, DictionaryLanguage], dict[str, DictionaryEntry]
         ] = {}
-        self._project_cache: dict[tuple[str, DictionaryLanguage], Dictionary] = {}
+        self._tone_generator_cache: OrderedDict[
+            tuple[str, DictionaryLanguage],
+            ToneGenerator,
+        ] = OrderedDict()
         self.reload()
+
+    def close(self) -> None:
+        with self._lock:
+            self._default_openjtalk_cache.clear()
+            self._tone_generator_cache.clear()
+            self._openjtalk_dir.cleanup()
+
+    def __enter__(self) -> "DictionaryManager":
+        return self
+
+    def __exit__(self, *_: object) -> None:
+        self.close()
+
+    def __del__(self) -> None:
+        try:
+            self.close()
+        except Exception:
+            pass
 
     def reload(self) -> None:
         with self._lock:
@@ -96,14 +178,8 @@ class DictionaryManager:
                 for language, entries in default_layers.items()
             }
             self._project_layers = project_layers
-            self._project_cache = {
-                key: self._compose_dictionary(
-                    key[1],
-                    default_layers[key[1]],
-                    project_entries,
-                )
-                for key, project_entries in project_layers.items()
-            }
+            self._default_openjtalk_cache.clear()
+            self._tone_generator_cache.clear()
 
     def list_projects(self) -> list[str]:
         with self._lock:
@@ -121,22 +197,7 @@ class DictionaryManager:
         project_id: str,
         language: DictionaryLanguageInput,
     ) -> Dictionary:
-        project_id = self._validate_project_id(project_id)
-        language = self._validate_language(language)
-        key = (project_id, language)
-        with self._lock:
-            cached = self._project_cache.get(key)
-            if cached is not None:
-                return cached
-
-            project_layer = self._get_project_layer_entries(project_id, language)
-            dictionary = self._compose_dictionary(
-                language,
-                self._default_layers[language],
-                project_layer,
-            )
-            self._project_cache[key] = dictionary
-            return dictionary
+        return self.get_tonegenerator(project_id, language).dictionary
 
     def get_project_layer(
         self,
@@ -165,6 +226,203 @@ class DictionaryManager:
         combined.update(request_entries)
         return Dictionary(language, combined)
 
+    @overload
+    def get_tonegenerator(
+        self,
+        project_id: str,
+        language: Literal["JP"],
+        request_entries: JapaneseDictionaryEntries | None = None,
+    ) -> "ToneGenerator":
+        ...
+
+    @overload
+    def get_tonegenerator(
+        self,
+        project_id: str,
+        language: Literal["EN"],
+        request_entries: EnglishDictionaryEntries | None = None,
+    ) -> "ToneGenerator":
+        ...
+
+    @overload
+    def get_tonegenerator(
+        self,
+        project_id: str,
+        language: DictionaryLanguageInput,
+        request_entries: object | None = None,
+    ) -> "ToneGenerator":
+        ...
+
+    def get_tonegenerator(
+        self,
+        project_id: str,
+        language: DictionaryLanguageInput,
+        request_entries: object | None = None,
+    ) -> "ToneGenerator":
+        from tone_generator import ToneGenerator
+
+        project_id = self._validate_project_id(project_id)
+        language = self._validate_language(language)
+        key = (project_id, language)
+        normalized_request = (
+            None
+            if request_entries is None
+            else self.normalize_entries(
+                language,
+                request_entries,
+                "request",
+            )
+        )
+
+        with self._lock:
+            if not normalized_request:
+                cached = self._tone_generator_cache.get(key)
+                if cached is not None:
+                    self._tone_generator_cache.move_to_end(key)
+                    return cached
+
+                dictionary = self._compose_dictionary(
+                    language,
+                    self._default_layers[language],
+                    self._get_project_layer_entries(project_id, language),
+                )
+                openjtalk_factory = (
+                    self._make_openjtalk_factory(dictionary)
+                    if language == "JP"
+                    else None
+                )
+                generator = ToneGenerator(
+                    dictionary,
+                    openjtalk_factory=openjtalk_factory,
+                )
+                self._store_tone_generator(key, generator)
+                return generator
+
+            dictionary = self.create_request_dictionary(
+                project_id,
+                language,
+                normalized_request,
+            )
+            openjtalk_factory = (
+                self._make_openjtalk_factory(dictionary)
+                if language == "JP"
+                else None
+            )
+            return ToneGenerator(
+                dictionary,
+                openjtalk_factory=openjtalk_factory,
+                request_entries=normalized_request,
+            )
+
+    def _store_tone_generator(
+        self,
+        key: tuple[str, DictionaryLanguage],
+        generator: ToneGenerator,
+    ) -> None:
+        if self.cache_count == 0:
+            self._tone_generator_cache.pop(key, None)
+            return
+        self._tone_generator_cache[key] = generator
+        self._tone_generator_cache.move_to_end(key)
+        while len(self._tone_generator_cache) > self.cache_count:
+            self._tone_generator_cache.popitem(last=False)
+
+    def _make_openjtalk_factory(
+        self,
+        dictionary: Dictionary,
+    ) -> Callable[[], OpenJTalkDictionary]:
+        manager_ref = ref(self)
+
+        def compile_dictionary() -> OpenJTalkDictionary:
+            manager = manager_ref()
+            if manager is None:
+                raise RuntimeError(
+                    "DictionaryManagerの有効期間中に生成器を使用してください"
+                )
+            return manager._compile_openjtalk_dictionary(dictionary)
+
+        return compile_dictionary
+
+    def get_default_openjtalk_dictionary(
+        self,
+        language: DictionaryLanguageInput,
+    ) -> OpenJTalkDictionary:
+        language = self._validate_language(language)
+        if language != "JP":
+            raise ValueError("OpenJTalk辞書は日本語のみ生成できます")
+        with self._lock:
+            cached = self._default_openjtalk_cache.get(language)
+            if cached is not None:
+                return cached
+
+            dictionary = self._default_cache[language]
+            compiled = self._compile_openjtalk_dictionary(dictionary)
+            self._default_openjtalk_cache[language] = compiled
+            return compiled
+
+    def get_project_openjtalk_dictionary(
+        self,
+        project_id: str,
+        language: DictionaryLanguageInput,
+    ) -> OpenJTalkDictionary:
+        project_id = self._validate_project_id(project_id)
+        language = self._validate_language(language)
+        if language != "JP":
+            raise ValueError("OpenJTalk辞書は日本語のみ生成できます")
+        generator = self.get_tonegenerator(project_id, language)
+        compiled = generator.openjtalk_dictionary
+        if compiled is None:
+            raise RuntimeError("OpenJTalk辞書が生成されていません")
+        return compiled
+
+    def create_request_openjtalk_dictionary(
+        self,
+        project_id: str,
+        language: DictionaryLanguageInput,
+        entries: object,
+        source: str = "request",
+    ) -> OpenJTalkDictionary:
+        language = self._validate_language(language)
+        if language != "JP":
+            raise ValueError("OpenJTalk辞書は日本語のみ生成できます")
+        normalized_entries = self.normalize_entries(language, entries, source)
+        generator = self.get_tonegenerator(
+            project_id,
+            language,
+            normalized_entries,
+        )
+        compiled = generator.openjtalk_dictionary
+        if compiled is None:
+            raise RuntimeError("OpenJTalk辞書が生成されていません")
+        return compiled
+
+    @overload
+    def update_default_dictionary(
+        self,
+        language: Literal["JP"],
+        entries: object,
+        source: str = "default dictionary",
+    ) -> Dictionary:
+        ...
+
+    @overload
+    def update_default_dictionary(
+        self,
+        language: Literal["EN"],
+        entries: object,
+        source: str = "default dictionary",
+    ) -> Dictionary:
+        ...
+
+    @overload
+    def update_default_dictionary(
+        self,
+        language: DictionaryLanguageInput,
+        entries: object,
+        source: str = "default dictionary",
+    ) -> Dictionary:
+        ...
+
     def update_default_dictionary(
         self,
         language: DictionaryLanguageInput,
@@ -182,14 +440,41 @@ class DictionaryManager:
             self._default_layers[language] = persisted
             dictionary = Dictionary(language, persisted)
             self._default_cache[language] = dictionary
-            for key, project_entries in self._project_layers.items():
+            self._default_openjtalk_cache.pop(language, None)
+            for key in tuple(self._tone_generator_cache):
                 if key[1] == language:
-                    self._project_cache[key] = self._compose_dictionary(
-                        language,
-                        persisted,
-                        project_entries,
-                    )
+                    self._tone_generator_cache.pop(key, None)
             return dictionary
+
+    @overload
+    def update_project_dictionary(
+        self,
+        project_id: str,
+        language: Literal["JP"],
+        entries: object,
+        source: str = "project dictionary",
+    ) -> Dictionary:
+        ...
+
+    @overload
+    def update_project_dictionary(
+        self,
+        project_id: str,
+        language: Literal["EN"],
+        entries: object,
+        source: str = "project dictionary",
+    ) -> Dictionary:
+        ...
+
+    @overload
+    def update_project_dictionary(
+        self,
+        project_id: str,
+        language: DictionaryLanguageInput,
+        entries: object,
+        source: str = "project dictionary",
+    ) -> Dictionary:
+        ...
 
     def update_project_dictionary(
         self,
@@ -214,8 +499,124 @@ class DictionaryManager:
                 self._default_layers[language],
                 persisted,
             )
-            self._project_cache[key] = dictionary
+            self._tone_generator_cache.pop(key, None)
             return dictionary
+
+    def get_default(
+        self,
+        language: DictionaryLanguageInput,
+    ) -> Dictionary:
+        return self.get_default_dictionary(language)
+
+    @overload
+    def get_project(
+        self,
+        project_id: str,
+        language: Literal["JP"],
+    ) -> Dictionary:
+        ...
+
+    @overload
+    def get_project(
+        self,
+        project_id: str,
+        language: Literal["EN"],
+    ) -> Dictionary:
+        ...
+
+    @overload
+    def get_project(
+        self,
+        project_id: str,
+        language: DictionaryLanguageInput,
+    ) -> Dictionary:
+        ...
+
+    def get_project(
+        self,
+        project_id: str,
+        language: DictionaryLanguageInput,
+    ) -> Dictionary:
+        return self.get_project_dictionary(project_id, language)
+
+    @overload
+    def update_default(
+        self,
+        language: Literal["JP"],
+        entries: JapaneseDictionaryEntries,
+        source: str = "default dictionary",
+    ) -> Dictionary:
+        ...
+
+    @overload
+    def update_default(
+        self,
+        language: Literal["EN"],
+        entries: EnglishDictionaryEntries,
+        source: str = "default dictionary",
+    ) -> Dictionary:
+        ...
+
+    @overload
+    def update_default(
+        self,
+        language: DictionaryLanguageInput,
+        entries: object,
+        source: str = "default dictionary",
+    ) -> Dictionary:
+        ...
+
+    def update_default(
+        self,
+        language: DictionaryLanguageInput,
+        entries: object,
+        source: str = "default dictionary",
+    ) -> Dictionary:
+        return self.update_default_dictionary(language, entries, source)
+
+    @overload
+    def update_project(
+        self,
+        project_id: str,
+        language: Literal["JP"],
+        entries: JapaneseDictionaryEntries,
+        source: str = "project dictionary",
+    ) -> Dictionary:
+        ...
+
+    @overload
+    def update_project(
+        self,
+        project_id: str,
+        language: Literal["EN"],
+        entries: EnglishDictionaryEntries,
+        source: str = "project dictionary",
+    ) -> Dictionary:
+        ...
+
+    @overload
+    def update_project(
+        self,
+        project_id: str,
+        language: DictionaryLanguageInput,
+        entries: object,
+        source: str = "project dictionary",
+    ) -> Dictionary:
+        ...
+
+    def update_project(
+        self,
+        project_id: str,
+        language: DictionaryLanguageInput,
+        entries: object,
+        source: str = "project dictionary",
+    ) -> Dictionary:
+        return self.update_project_dictionary(
+            project_id,
+            language,
+            entries,
+            source,
+        )
 
     @staticmethod
     def normalize_entries(
@@ -373,7 +774,7 @@ class DictionaryManager:
                 or any(
                     isinstance(value, bool)
                     or not isinstance(value, int)
-                    or value < 0
+                    or not 0 <= value <= 2
                     for value in stress
                 )
                 or len(phonemes) != len(stress)
@@ -566,13 +967,14 @@ class DictionaryManager:
         if not self.dictionary_dir.exists():
             return project_ids
         for path in self.dictionary_dir.glob("*.csv"):
-            if path.name in {"default.csv", "default.en.csv"}:
+            if path.name in {"default.jp.csv", "default.en.csv"}:
                 continue
-            project_id = (
-                path.name.removesuffix(".en.csv")
-                if path.name.endswith(".en.csv")
-                else path.stem
-            )
+            if path.name.endswith(".jp.csv"):
+                project_id = path.name.removesuffix(".jp.csv")
+            elif path.name.endswith(".en.csv"):
+                project_id = path.name.removesuffix(".en.csv")
+            else:
+                continue
             if PROJECT_ID_PATTERN.fullmatch(project_id):
                 project_ids.add(project_id)
         return project_ids
@@ -601,8 +1003,61 @@ class DictionaryManager:
             basename = "default"
         else:
             basename = self._validate_project_id(project_id)
-        suffix = ".csv" if language == "JP" else ".en.csv"
-        return self.dictionary_dir / f"{basename}{suffix}"
+        return self.dictionary_dir / f"{basename}.{DICTIONARY_SUFFIX[language]}.csv"
+
+    def _compile_openjtalk_dictionary(
+        self,
+        dictionary: Dictionary,
+    ) -> OpenJTalkDictionary:
+        if dictionary.language != "JP":
+            raise ValueError("OpenJTalk辞書は日本語のみ生成できます")
+
+        entries = cast(dict[str, JapaneseDictionaryEntry], dictionary.entries)
+        if not entries:
+            return OpenJTalkDictionary(dictionary, None, None)
+
+        compile_dir = Path(
+            tempfile.mkdtemp(
+                prefix="dict-",
+                dir=self._openjtalk_dir.name,
+            )
+        )
+        csv_path = compile_dir / "effective_dictionary.csv"
+        dic_path = compile_dir / "effective_dictionary.dic"
+
+        with csv_path.open("w", encoding="utf-8", newline="") as file:
+            writer = csv.writer(file)
+            for entry in entries.values():
+                pronunciation = entry["pronunciation"]
+                writer.writerow(
+                    [
+                        entry["surface"],
+                        OPENJTALK_CONTEXT_ID,
+                        OPENJTALK_CONTEXT_ID,
+                        OPENJTALK_WORD_COST,
+                        "名詞",
+                        "固有名詞",
+                        "一般",
+                        "*",
+                        "*",
+                        "*",
+                        "*",
+                        entry["reading"],
+                        pronunciation,
+                        f"0/{count_mora(pronunciation)}",
+                        "*",
+                    ]
+                )
+
+        pyopenjtalk.mecab_dict_index(str(csv_path), str(dic_path))
+        if not dic_path.is_file():
+            raise RuntimeError("辞書のコンパイルに失敗しました")
+
+        instance = pyopenjtalk.OpenJTalk(
+            dn_mecab=pyopenjtalk.OPEN_JTALK_DICT_DIR,
+            userdic=str(dic_path).encode("utf-8"),
+        )
+        return OpenJTalkDictionary(dictionary, instance, dic_path)
 
     @staticmethod
     def _compose_dictionary(
