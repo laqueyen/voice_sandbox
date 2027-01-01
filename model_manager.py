@@ -4,11 +4,14 @@ from pathlib import Path
 from threading import RLock
 
 from huggingface_hub import snapshot_download
+from style_bert_vits2.constants import Languages
+from style_bert_vits2.nlp import bert_models
 from style_bert_vits2.tts_model import TTSModel, TTSModelHolder
 
 
 JVNV_MODEL_REPO = "litagin/style_bert_vits2_jvnv"
 JAPANESE_BERT_REPO = "ku-nlp/deberta-v2-large-japanese-char-wwm"
+ENGLISH_BERT_REPO = "microsoft/deberta-v3-large"
 JVNV_MODEL_FILES = [
     "jvnv-F1-jp/config.json",
     "jvnv-F1-jp/jvnv-F1-jp_e160_s14000.safetensors",
@@ -89,17 +92,33 @@ class ModelManager:
             gc.collect()
             return list(models)
 
-    def download_jvnv_models(self) -> None:
-        self.model_dir.mkdir(parents=True, exist_ok=True)
+    @classmethod
+    def download_jvnv_models(cls, model_dir: Path) -> None:
+        model_dir = Path(model_dir).expanduser().resolve()
+        model_dir.mkdir(parents=True, exist_ok=True)
         snapshot_download(
             repo_id=JVNV_MODEL_REPO,
             allow_patterns=JVNV_MODEL_FILES,
-            local_dir=self.model_dir,
+            local_dir=model_dir,
         )
-        self.reload()
 
-    def download_japanese_bert(self) -> None:
-        snapshot_download(repo_id=JAPANESE_BERT_REPO)
+    @classmethod
+    def load_japanese_bert(cls) -> None:
+        bert_models.load_model(Languages.JP, JAPANESE_BERT_REPO)
+        bert_models.load_tokenizer(Languages.JP, JAPANESE_BERT_REPO)
+
+    @classmethod
+    def load_english_bert(cls) -> None:
+        bert_models.load_model(Languages.EN, ENGLISH_BERT_REPO)
+        bert_models.load_tokenizer(Languages.EN, ENGLISH_BERT_REPO)
+
+    @classmethod
+    def load_japanese_bert_tokenizer(cls) -> None:
+        bert_models.load_tokenizer(Languages.JP, JAPANESE_BERT_REPO)
+
+    @classmethod
+    def load_english_bert_tokenizer(cls) -> None:
+        bert_models.load_tokenizer(Languages.EN, ENGLISH_BERT_REPO)
 
     def load_model(self, identifier: str | Path) -> TTSModel:
         with self._lock:
