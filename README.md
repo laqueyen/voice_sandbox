@@ -19,7 +19,7 @@ uv run main.py request2.json
 `update_default_dictionary()`で扱います。
 `create_request_dictionary()`はリクエスト限りの合成辞書を返し、共有キャッシュを変更しません。
 音素・tone生成には`get_tonegenerator(project_id, language[, request_entries])`を使い、
-返された生成器の`generate(text)`が音素列とtone列を返します。生成器キャッシュは
+返された生成器の`generate(text)`がtone列を返します。生成器キャッシュは
 `cache_count`で制限でき、更新後は該当する生成器が破棄され次回取得時に再構築されます。
 
 モデルは`ModelManager(model_dir, device="cpu", max_cache_size=1)`で管理します。

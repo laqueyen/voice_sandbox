@@ -1,12 +1,15 @@
 import csv
+from contextlib import nullcontext
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import Mock, patch
 
+from style_bert_vits2.constants import Languages
+
 from dictionary_manager import DictionaryManager
 from main import synthesize
-from tone_generator import ToneGenerator, ToneResult
+from tone_generator import ToneGenerator
 
 
 class DictionaryManagerTests(unittest.TestCase):
@@ -218,10 +221,7 @@ class DictionaryManagerTests(unittest.TestCase):
         ):
             result = generator.generate("hello")
 
-        self.assertEqual(result.phones, ["_", "hh", "ah", "l", "ow", "_"])
-        self.assertEqual(result.tones, [0, 0, 2, 1, 3, 0])
-        self.assertTrue(result.applied)
-        self.assertTrue(result.pronunciation_applied)
+        self.assertEqual(result, [0, 0, 2, 1, 3, 0])
 
     def test_japanese_tonegenerator_generates_tones_from_text_dictionary(self) -> None:
         manager = DictionaryManager(self.dictionary_dir)
@@ -236,22 +236,12 @@ class DictionaryManagerTests(unittest.TestCase):
             "dictionary_manager.pyopenjtalk.OpenJTalk",
             return_value=Mock(),
         ), patch(
-            "tone_generator.japanese_g2p.g2p",
-            return_value=(
-                ["_", "k", "o", "_"],
-                [0, 0, 0, 0],
-                [1, 2, 1],
-            ),
-        ), patch(
+            "tone_generator.g2kata_tone",
+            return_value=[("ゴ", 0)],
+        ) as generate_tone, patch(
             "tone_generator.japanese_g2p.text_to_sep_kata",
             return_value=(["語"], ["ゴ"]),
-        ), patch(
-            "tone_generator.bert_models.load_tokenizer",
-        ) as load_tokenizer, patch(
-            "tone_generator.mora_tones_to_phone_tones",
-            return_value=[1, 1],
         ):
-            load_tokenizer.return_value.tokenize.return_value = ["語"]
             generator = manager.get_tonegenerator(
                 "alpha",
                 "JP",
@@ -259,9 +249,72 @@ class DictionaryManagerTests(unittest.TestCase):
             )
             result = generator.generate("語")
 
-        self.assertEqual(result.phones, ["_", "k", "o", "_"])
-        self.assertEqual(result.tones, [0, 1, 1, 0])
-        self.assertTrue(result.applied)
+        self.assertEqual(result, [0, 1, 1, 0])
+        generate_tone.assert_called_once_with("語")
+
+    def test_japanese_tone_generation_delegates_to_style_bert_vits2(self) -> None:
+        manager = DictionaryManager(self.dictionary_dir)
+
+        def compile_dictionary(csv_path: str, dic_path: str) -> None:
+            Path(dic_path).touch()
+
+        with patch(
+            "dictionary_manager.pyopenjtalk.mecab_dict_index",
+            side_effect=compile_dictionary,
+        ), patch(
+            "dictionary_manager.pyopenjtalk.OpenJTalk",
+            return_value=Mock(),
+        ), patch(
+            "tone_generator.g2kata_tone",
+            return_value=[("ゴ", 1)],
+        ) as generate_tone, patch(
+            "tone_generator.japanese_g2p.text_to_sep_kata",
+            side_effect=AssertionError("no dictionary tone override is needed"),
+        ):
+            generator = manager.get_tonegenerator("alpha", "JP")
+            result = generator.generate("語")
+
+        self.assertEqual(result, [0, 1, 1, 0])
+        generate_tone.assert_called_once_with("語")
+
+    def test_japanese_dictionary_tone_override_uses_library_mora_conversion(self) -> None:
+        manager = DictionaryManager(self.dictionary_dir)
+
+        def compile_dictionary(csv_path: str, dic_path: str) -> None:
+            Path(dic_path).touch()
+
+        with patch(
+            "dictionary_manager.pyopenjtalk.mecab_dict_index",
+            side_effect=compile_dictionary,
+        ), patch(
+            "dictionary_manager.pyopenjtalk.OpenJTalk",
+            return_value=Mock(),
+        ), patch(
+            "tone_generator.g2kata_tone",
+            return_value=[
+                ("ス", 0),
+                ("ウ", 0),
+                ("パ", 0),
+                ("ア", 0),
+            ],
+        ), patch(
+            "tone_generator.japanese_g2p.text_to_sep_kata",
+            return_value=(["スーパー"], ["スーパー"]),
+        ):
+            generator = manager.get_tonegenerator(
+                "alpha",
+                "JP",
+                [
+                    {
+                        "surface": "スーパー",
+                        "reading": "すーぱー",
+                        "tone": [1, 0, 1, 0],
+                    }
+                ],
+            )
+            result = generator.generate("スーパー")
+
+        self.assertEqual(result, [0, 1, 1, 0, 1, 1, 0, 0])
 
     def test_updates_persist_and_refresh_composed_project_cache(self) -> None:
         manager = DictionaryManager(self.dictionary_dir)
@@ -305,7 +358,7 @@ class DictionaryManagerTests(unittest.TestCase):
         path = self.dictionary_dir / "alpha.jp.csv"
         old_content = path.read_text(encoding="utf-8")
 
-        with patch("dictionary_manager.os.replace", side_effect=OSError("write failed")):
+        with patch("dictionary_repository.os.replace", side_effect=OSError("write failed")):
             with self.assertRaisesRegex(OSError, "write failed"):
                 manager.update_project_dictionary(
                     "alpha",
@@ -476,15 +529,41 @@ class DictionaryManagerTests(unittest.TestCase):
         model = Mock()
         model.infer.return_value = (24000, [])
 
-        with DictionaryManager(self.dictionary_dir / "missing") as manager:
-            result = synthesize(
-                model,
-                "辞書なし",
-                manager.get_tonegenerator("alpha", "JP"),
-            )
+        with patch(
+            "tone_generator.g2kata_tone",
+            return_value=[("ジ", 0)],
+        ), DictionaryManager(self.dictionary_dir / "missing") as manager:
+            result = synthesize(model, "辞書なし", manager.get_tonegenerator("alpha", "JP"))
 
         self.assertEqual(result, (24000, []))
         model.infer.assert_called_once()
+
+    def test_synthesis_uses_dictionary_for_pronunciation_without_custom_tones(self) -> None:
+        model = Mock()
+        model.infer.return_value = (24000, [])
+        manager = DictionaryManager(self.dictionary_dir)
+        generator = manager.get_tonegenerator("alpha", "JP")
+
+        with patch.object(
+            generator,
+            "generate",
+            return_value=[0, 0, 0, 0],
+        ) as generate, patch.object(
+            generator,
+            "use_dictionary",
+            return_value=nullcontext(),
+        ) as use_dictionary:
+            result = synthesize(model, "共有語", generator)
+
+        self.assertEqual(result, (24000, []))
+        generate.assert_called_once_with("共有語")
+        use_dictionary.assert_called_once()
+        model.infer.assert_called_once_with(
+            text="共有語",
+            language=Languages.JP,
+            line_split=False,
+            given_tone=[0, 0, 0, 0],
+        )
 
 
 if __name__ == "__main__":

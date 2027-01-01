@@ -1,5 +1,4 @@
 from contextlib import contextmanager
-from dataclasses import dataclass
 from threading import RLock
 from typing import Any, Callable, Iterator
 
@@ -9,32 +8,26 @@ from style_bert_vits2.nlp.english.g2p import g2p as english_g2p
 from style_bert_vits2.nlp.english.normalizer import (
     normalize_text as normalize_english_text,
 )
-from style_bert_vits2.nlp.japanese.g2p_utils import kata_tone2phone_tone
+from style_bert_vits2.nlp.japanese.g2p_utils import (
+    g2kata_tone,
+    kata_tone2phone_tone,
+)
 import style_bert_vits2.nlp.japanese.g2p as japanese_g2p
-from style_bert_vits2.nlp.japanese.mora_list import MORA_KATA_TO_MORA_PHONEMES
 from style_bert_vits2.nlp.japanese.normalizer import normalize_text
-from style_bert_vits2.nlp.symbols import PUNCTUATIONS, SYMBOLS
+from style_bert_vits2.nlp.symbols import PUNCTUATIONS
 
-from dictionary_manager import (
+from dictionary_normalizer import split_mora
+from dictionary_types import (
     Dictionary,
     DictionaryEntry,
     DictionaryLanguage,
     EnglishDictionaryEntry,
     JapaneseDictionaryEntry,
     OpenJTalkDictionary,
-    split_mora,
 )
 
 
 _G2P_LOCK = RLock()
-
-
-@dataclass(frozen=True)
-class ToneResult:
-    phones: list[str]
-    tones: list[int]
-    applied: bool
-    pronunciation_applied: bool = False
 
 
 class OpenJTalkFrontend:
@@ -53,14 +46,12 @@ class ToneGenerator:
         self,
         dictionary: Dictionary,
         openjtalk_dictionary: OpenJTalkDictionary | None = None,
-        request_entries: dict[str, DictionaryEntry] | None = None,
         openjtalk_factory: Callable[[], OpenJTalkDictionary] | None = None,
     ) -> None:
         self.dictionary = dictionary
         self._openjtalk_dictionary = openjtalk_dictionary
         self._openjtalk_factory = openjtalk_factory
         self._openjtalk_lock = RLock()
-        self.request_entries = request_entries or {}
 
     @property
     def openjtalk_dictionary(self) -> OpenJTalkDictionary | None:
@@ -98,7 +89,7 @@ class ToneGenerator:
             finally:
                 japanese_g2p.pyopenjtalk = previous_backend
 
-    def generate(self, text: str) -> ToneResult:
+    def generate(self, text: str) -> list[int]:
         entries = self.dictionary.entries
         if self.language == "JP":
             japanese_entries = {
@@ -107,44 +98,25 @@ class ToneGenerator:
                 if "reading" in entry
             }
             with self.use_dictionary():
-                phones, tones, applied = self._generate_japanese(
+                return self._generate_japanese(
                     text,
                     japanese_entries,
                 )
-            return ToneResult(phones, tones, applied)
 
         english_entries = {
             surface: entry
             for surface, entry in entries.items()
             if "reading" not in entry
         }
-        phones, tones, applied, pronunciation_applied = (
-            self._generate_english(text, english_entries)
-        )
-        return ToneResult(
-            phones,
-            tones,
-            applied,
-            pronunciation_applied,
-        )
+        return self._generate_english(text, english_entries)
 
     @staticmethod
     def _generate_japanese(
         text: str,
         entries: dict[str, JapaneseDictionaryEntry],
-    ) -> tuple[list[str], list[int], bool]:
+    ) -> list[int]:
         normalized_text = normalize_text(text)
-        phones, tones, word2ph = japanese_g2p.g2p(
-            normalized_text,
-            use_jp_extra=True,
-            raise_yomi_error=False,
-        )
-        words, _ = japanese_g2p.text_to_sep_kata(
-            normalized_text,
-            raise_yomi_error=False,
-        )
-
-        tokenizer = bert_models.load_tokenizer(Languages.JP)
+        kata_tones = g2kata_tone(normalized_text)
         tone_entries: dict[str, JapaneseDictionaryEntry] = {}
         for entry in entries.values():
             if entry["tone"] is None:
@@ -160,64 +132,67 @@ class ToneGenerator:
                 )
             tone_entries[surface_words[0]] = entry
 
-        word2ph_position = 1
-        phone_position = 1
-        applied = False
-        for word in words:
-            token_count = (
-                1 if word in PUNCTUATIONS else len(tokenizer.tokenize(word))
+        if not tone_entries:
+            phone_tones = kata_tone2phone_tone(kata_tones)
+            return [tone for _, tone in phone_tones]
+
+        words, readings = japanese_g2p.text_to_sep_kata(
+            normalized_text,
+            raise_yomi_error=False,
+        )
+        if len(words) != len(readings):
+            raise RuntimeError("単語と読みの対応付けに失敗しました")
+
+        mora_position = 0
+        for word, reading in zip(words, readings):
+            mora_count = (
+                len(reading)
+                if reading and all(character in PUNCTUATIONS for character in reading)
+                else len(split_mora(reading))
             )
-            token_phone_counts = word2ph[
-                word2ph_position : word2ph_position + token_count
-            ]
-            if len(token_phone_counts) != token_count:
-                raise RuntimeError("単語と音素の対応付けに失敗しました")
-            phone_count = sum(token_phone_counts)
+            end_position = mora_position + mora_count
+            if end_position > len(kata_tones):
+                raise RuntimeError("単語とtoneの対応付けに失敗しました")
+
             entry = tone_entries.get(word)
             if entry is not None:
-                custom_tones = mora_tones_to_phone_tones(
-                    entry["pronunciation"],
-                    entry["tone"] or [],
-                )
-                if len(custom_tones) != phone_count:
+                custom_tones = entry["tone"] or []
+                if len(custom_tones) != mora_count:
                     raise ValueError(
-                        f"{entry['surface']}のtoneを音素列に対応付けできません"
+                        f"{entry['surface']}のtoneをモーラ列に対応付けできません"
                     )
-                tones[phone_position : phone_position + phone_count] = (
-                    custom_tones
-                )
-                applied = True
-            word2ph_position += token_count
-            phone_position += phone_count
+                kata_tones[mora_position:end_position] = [
+                    (mora, tone)
+                    for (mora, _), tone in zip(
+                        kata_tones[mora_position:end_position],
+                        custom_tones,
+                    )
+                ]
+            mora_position = end_position
 
-        if (
-            word2ph_position != len(word2ph) - 1
-            or phone_position != len(phones) - 1
-        ):
-            raise RuntimeError("文全体の単語・音素の対応付けに失敗しました")
-        return phones, tones, applied
+        if mora_position != len(kata_tones):
+            raise RuntimeError("文全体の単語・toneの対応付けに失敗しました")
+
+        phone_tones = kata_tone2phone_tone(kata_tones)
+        return [tone for _, tone in phone_tones]
 
     @staticmethod
     def _generate_english(
         text: str,
         entries: dict[str, EnglishDictionaryEntry],
-    ) -> tuple[list[str], list[int], bool, bool]:
+    ) -> list[int]:
         normalized_text = normalize_english_text(text)
         phones, tones, word2ph = english_g2p(normalized_text)
         tokenizer = bert_models.load_tokenizer(Languages.EN)
-        tokens = tokenizer.tokenize(normalized_text)
-        words = _group_english_tokens(tokens)
+        words = _group_english_tokens(tokenizer.tokenize(normalized_text))
         entries_by_surface = {
             surface.casefold(): entry
             for surface, entry in entries.items()
         }
 
-        output_phones = [phones[0]]
         output_tones = [tones[0]]
         token_position = 1
         phone_position = 1
-        tone_applied = False
-        pronunciation_applied = False
 
         for word_tokens in words:
             token_count = len(word_tokens)
@@ -231,9 +206,6 @@ class ToneGenerator:
             entry = entries_by_surface.get(surface.casefold())
 
             if entry is None:
-                output_phones.extend(
-                    phones[phone_position : phone_position + phone_count]
-                )
                 output_tones.extend(
                     tones[phone_position : phone_position + phone_count]
                 )
@@ -241,43 +213,22 @@ class ToneGenerator:
                 pronunciation = entry["pronunciation"]
                 custom_tone = entry["tone"]
                 if pronunciation is not None:
-                    custom_phones = [
-                        phoneme.lower()
-                        for phoneme in pronunciation["phonemes"]
+                    custom_tones = [
+                        value + 1 for value in pronunciation["stress"]
                     ]
-                    if any(phone not in SYMBOLS for phone in custom_phones):
-                        raise ValueError(
-                            f"{entry['surface']}のphonemesに未対応の音素があります"
-                        )
-                    stress = pronunciation["stress"]
-                    if any(value > 2 for value in stress):
-                        raise ValueError(
-                            f"{entry['surface']}のstressは0から2で指定してください"
-                        )
-                    custom_tones = [value + 1 for value in stress]
-                    pronunciation_applied = True
                 else:
-                    custom_phones = phones[
-                        phone_position : phone_position + phone_count
-                    ]
                     custom_tones = tones[
                         phone_position : phone_position + phone_count
                     ]
 
                 if custom_tone is not None:
-                    if len(custom_tone) != len(custom_phones):
+                    if len(custom_tone) != len(custom_tones):
                         raise ValueError(
-                            f"{entry['surface']}のtoneは発音音素数と"
+                            f"{entry['surface']}のtoneはtone列の要素数と"
                             "一致させてください"
                         )
                     custom_tones = custom_tone
-                    tone_applied = True
-                elif pronunciation is None:
-                    custom_tones = tones[
-                        phone_position : phone_position + phone_count
-                    ]
 
-                output_phones.extend(custom_phones)
                 output_tones.extend(custom_tones)
 
             token_position += token_count
@@ -285,9 +236,8 @@ class ToneGenerator:
 
         if token_position != len(word2ph) - 1 or phone_position != len(phones) - 1:
             raise RuntimeError("文全体の単語・音素の対応付けに失敗しました")
-        output_phones.append(phones[-1])
         output_tones.append(tones[-1])
-        return output_phones, output_tones, tone_applied, pronunciation_applied
+        return output_tones
 
 
 def _group_english_tokens(tokens: list[str]) -> list[list[str]]:
@@ -312,36 +262,3 @@ def _group_english_tokens(tokens: list[str]) -> list[list[str]]:
                 words.append([])
             words[-1].append(token)
     return words
-
-
-def mora_tones_to_phone_tones(
-    pronunciation: str,
-    mora_tones: list[int],
-) -> list[int]:
-    morae = split_mora(pronunciation)
-    if len(morae) != len(mora_tones):
-        raise ValueError("toneの要素数が発音のモーラ数と一致しません")
-
-    vowel_to_mora = {
-        "a": "ア",
-        "i": "イ",
-        "u": "ウ",
-        "e": "エ",
-        "o": "オ",
-    }
-    expanded: list[tuple[str, int]] = []
-    previous_vowel: str | None = None
-    for mora, tone in zip(morae, mora_tones):
-        if mora == "ー":
-            if previous_vowel not in vowel_to_mora:
-                raise ValueError(
-                    f"長音符の前に長音化できる母音がありません: "
-                    f"{pronunciation}"
-                )
-            mora = vowel_to_mora[previous_vowel]
-
-        expanded.append((mora, tone))
-        _, vowel = MORA_KATA_TO_MORA_PHONEMES[mora]
-        previous_vowel = vowel if vowel in vowel_to_mora else None
-
-    return [tone for _, tone in kata_tone2phone_tone(expanded)[1:-1]]

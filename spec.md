@@ -91,6 +91,7 @@
 
 ## DictionaryManager
 
+- 辞書項目の言語別検証・正規化は`DictionaryNormalizer`が担い、CSVのパス決定、プロジェクト検出、読み込み、アトミックな永続化は`DictionaryRepository`が担う。`DictionaryManager`はこれらを組み合わせて辞書の合成・キャッシュ・更新反映を管理する。
 - 日本語辞書は`default.jp.csv`と`{project_id}.jp.csv`、英語辞書は`default.en.csv`と`{project_id}.en.csv`に保存する。
 - 英語CSVの`pronunciation`と`tone`はJSON文字列で保存する。`pronunciation`は`phonemes`と`stress`を持つオブジェクトとする。
 - 英語の`stress`はphonemeごとの0から2の整数で指定し、辞書`tone`が省略された場合はstressからtone値（1から3）を生成する。
@@ -98,7 +99,7 @@
 - JP/ENの辞書取得・更新は共通インターフェースで提供し、型オーバーロードで各言語の辞書項目型を区別する。
 - `get_tonegenerator(project_id, language)`は共通辞書とプロジェクト辞書を合成した生成器を返す。`get_tonegenerator(project_id, language, request_entries)`はリクエスト辞書を上書き合成したリクエスト専用生成器を返し、共有キャッシュには保存しない。
 - 生成器は合成済み項目辞書と、必要に応じて遅延生成するコンパイル済みOpenJTalk辞書を一体として保持する。プロジェクトキャッシュは`(project_id, language)`をキーに生成器単位で管理し、項目辞書とバイナリ辞書を別々にキャッシュしない。
-- `ToneGenerator.generate(text)`は言語に応じたG2Pを行い、辞書の発音・tone指定を反映した音素列とtone列、および辞書指定が適用されたかを返す。日本語はモーラtoneを音素toneへ変換し、英語は音素・stress・toneを扱う。
+- `ToneGenerator.generate(text)`は言語に応じたStyle-Bert-VITS2のG2Pを使ってtone列を返す。日本語は辞書toneをモーラ列に反映してから音素toneへ変換し、英語は辞書のstress・tone指定を音素単位で反映する。
 - 共通辞書の更新は該当言語の生成器キャッシュを無効化する。プロジェクト辞書の更新は対象プロジェクト・言語の生成器キャッシュを無効化する。次回取得時に新しい辞書と必要なバイナリを生成する。
 - 辞書全体の更新は一時ファイルへの書き込みと置換で永続化し、成功後にキャッシュを更新する。更新に失敗した場合は既存ファイルと有効な辞書インスタンスを維持する。
 - 共通辞書、プロジェクト辞書、リクエスト辞書は項目辞書として合成する。同一`surface`がある場合は、リクエスト項目、プロジェクト項目、共通項目の順に後の項目全体で上書きする。

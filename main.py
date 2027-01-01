@@ -88,40 +88,13 @@ def synthesize(
     text: str,
     tone_generator: ToneGenerator,
 ) -> tuple[int, NDArray[Any]]:
-    if not tone_generator.entries:
-        return model.infer(text=text, language=Languages.JP)
-
+    tones = tone_generator.generate(text)
     with tone_generator.use_dictionary():
-        instance = tone_generator.openjtalk_dictionary
-        if instance is not None and instance.instance is not None:
-            for surface, entry in tone_generator.request_entries.items():
-                if "reading" not in entry:
-                    continue
-                actual = "".join(
-                    token["read"]
-                    for token in instance.instance.run_frontend(surface)
-                )
-                if actual != entry["reading"]:
-                    raise RuntimeError(
-                        f"リクエスト辞書が反映されていません: "
-                        f"{surface} → {actual} (期待値: {entry['reading']})"
-                    )
-                print(f"リクエスト辞書を優先: {surface} → {actual}")
-
-        if not any(
-            entry["tone"] is not None
-            for entry in tone_generator.entries.values()
-        ):
-            return model.infer(text=text, language=Languages.JP)
-
-        result = tone_generator.generate(text)
-        if not result.applied:
-            return model.infer(text=text, language=Languages.JP)
         return model.infer(
             text=text,
             language=Languages.JP,
             line_split=False,
-            given_tone=result.tones,
+            given_tone=tones,
         )
 
 
