@@ -1,6 +1,6 @@
 # voice_sandbox
 
-日本語テキストを渡して、既定のボイスを生成して再生します。
+日本語または英語のテキストを辞書とtoneを指定して音声合成します。
 
 ```bash
 uv run dl-jvnv-models.py
@@ -8,31 +8,29 @@ uv run main.py
 uv run main.py request2.json
 ```
 
-引数を省略すると`request.json`を使い、JSONファイルを指定するとそちらを使います。
-辞書は`dict_data/default.csv`、`dict_data/{project_id}.csv`、リクエスト内の
-`dictionary`の順に読み込み、同じ`surface`があれば後から読み込んだ内容を優先します。
+request JSONは`project_id`と`text`を含みます。`language`は`JP`または`EN`で、
+省略時は`JP`です。
+
+辞書ファイルは`dict_data/common.jp.csv`、`dict_data/common.en.csv`と、
+`dict_data/{project_id}.jp.csv`、`dict_data/{project_id}.en.csv`です。
+共通辞書にプロジェクト辞書を重ね、リクエスト辞書があればさらに重ねます。
+同じ`surface`は後の辞書項目で置き換えます。リクエスト辞書から作るtone generatorは
+共有キャッシュには入りません。
+
+日本語CSVの列は`surface,reading,pronunciation,tone,priority`です。
+`reading`は必須、`pronunciation`は省略時に`reading`を使います。`tone`は任意の
+モーラtone配列（0/1）をJSON配列文字列で指定します。`priority`は既定値5です。
+英語CSVの列は`surface,pronunciation,tone`です。`pronunciation`は`phonemes`と
+`stress`を持つJSONオブジェクト、`tone`は任意の音素tone配列（0〜3）です。
+
+`DictionaryManager`は共通・プロジェクト辞書を合成して`ToneGenerator`をキャッシュします。
+`update_common()`と`update_project()`は辞書ファイルを置き換え、該当する生成器を再ビルドします。
+日本語のユーザー辞書は`pyopenjtalk.mecab_dict_index`でコンパイルし、
+Style-Bert-VITS2のG2Pをtone生成に使います。合成時は`ToneGenerator.activate()`の中で
+`generate()`と`TTSModel.infer()`を実行し、両方に同じ辞書を適用します。
 
 モデルは`ModelManager(model_dir, device="cpu", max_cache_size=1)`で管理します。
 `list_models()`で一覧を取得し、`load_model()`にはモデル名またはモデルファイルを指定します。
-キャッシュ上限を超えるとアクセス頻度の低いモデルを解放し、同頻度の場合は古いアクセスから退避します。
-`reload()`はモデル一覧を再取得し、キャッシュを空にします。CLI/APIでは起動中にこのインスタンスを1つ保持します。
-`download_jvnv_models()`と`download_japanese_bert()`で各モデルを明示的にダウンロードできます。
-モデル管理クラスは自動ではダウンロードせず、必要なタイミングでアプリから呼び出します。
-
-CSVの列とリクエスト項目は`surface,reading,pronunciation,accent_type,tone`です。
-`reading`は読みとして必須で、ひらがな・カタカナを指定できます。`pronunciation`は
-省略可能で、省略時は`reading`を発音にも使います。`accent_type`は省略時に`0`（平板型）
-となり、`n`は発音のモーラ数から計算してOpenJTalk用の`accent_type/n`に設定します。
-`k`はkモーラ目の後で下がる型で、`0`から`n`の範囲で指定します。
-
-`tone`は任意のモーラ単位のtone配列です。値は`0`（低）または`1`（高）で、
-発音のモーラ数と同じ要素数にします。リクエストJSONでは配列で、CSVでは
-`"[1, 0, 1]"`のようなJSON配列文字列で指定します。指定した単語では`tone`が
-`accent_type`から生成されるtoneより優先され、未指定の単語は辞書アクセントを使います。
-
-
-
-
-
-
+`reload()`はモデル一覧を再取得し、キャッシュを空にします。
+モデルやBERT tokenizerのダウンロードは明示的に実行します。
 

@@ -3,6 +3,6 @@ __pycache__
 dict_data/
 !dict_data/
 dict_data/*
-!dict_data/project-*.csv
-!dict_data/default.csv
+!dict_data/common.*.csv
+!dict_data/project-*.*.csv
 model_assets
