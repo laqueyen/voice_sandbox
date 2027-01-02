@@ -96,7 +96,12 @@ class ToneGenerator:
             self._cleanup()
 
     def _build_japanese_dictionary(self) -> None:
-        if not self.entries:
+        entries_with_reading = {
+            surface: entry
+            for surface, entry in self.entries.items()
+            if entry.get("reading")
+        }
+        if not entries_with_reading:
             return
 
         self._temporary_directory = tempfile.TemporaryDirectory(
@@ -108,7 +113,7 @@ class ToneGenerator:
         dic_path = directory / "user_dictionary.dic"
         with csv_path.open("w", encoding="utf-8", newline="") as file:
             writer = csv.writer(file)
-            for surface, entry in self.entries.items():
+            for surface, entry in entries_with_reading.items():
                 reading = _to_katakana(_required_text(entry, "reading", surface))
                 pronunciation = _to_katakana(
                     str(entry.get("pronunciation") or reading)
@@ -193,30 +198,38 @@ class ToneGenerator:
             raise_yomi_error=False,
         )
         tokenizer = bert_models.load_tokenizer(Languages.JP)
-        tone_entries: dict[str, tuple[str, list[int]]] = {}
+        tone_entries: list[tuple[str, list[str], list[int]]] = []
         for surface, entry in self.entries.items():
             tone = entry.get("tone")
             if tone is None:
                 continue
-            surface_words, _ = japanese_g2p.text_to_sep_kata(
+            surface_words, surface_readings = japanese_g2p.text_to_sep_kata(
                 normalize_text(surface),
                 raise_yomi_error=False,
             )
-            if len(surface_words) != 1:
-                raise ValueError(f"toneを指定するsurfaceは1単語にしてください: {surface}")
+            if not surface_words or len(surface_words) != len(surface_readings):
+                raise ValueError(f"{surface}の単語と読みを対応付けできません")
             pronunciation = _to_katakana(
-                str(entry.get("pronunciation") or entry["reading"])
+                str(
+                    entry.get("pronunciation")
+                    or entry.get("reading")
+                    or "".join(surface_readings)
+                )
             )
-            tone_entries[surface_words[0]] = (
-                surface,
-                _mora_tones_to_phone_tones(
-                    pronunciation,
-                    _validated_tones(tone, (0, 1), surface),
-                ),
+            tone_entries.append(
+                (
+                    surface,
+                    surface_words,
+                    _mora_tones_to_phone_tones(
+                        pronunciation,
+                        _validated_tones(tone, (0, 1), surface),
+                    ),
+                )
             )
 
         token_position = 1
         phone_position = 1
+        word_positions: list[tuple[int, int]] = []
         for word in words:
             token_count = 1 if word in PUNCTUATIONS else len(tokenizer.tokenize(word))
             token_phone_counts = word2ph[
@@ -225,14 +238,9 @@ class ToneGenerator:
             if len(token_phone_counts) != token_count:
                 raise RuntimeError("単語と音素の対応付けに失敗しました")
             phone_count = sum(token_phone_counts)
-            tone_entry = tone_entries.get(word)
-            if tone_entry is not None:
-                surface, custom_tones = tone_entry
-                if len(custom_tones) != phone_count:
-                    raise ValueError(
-                        f"{surface}のtoneを生成音素に対応付けできません"
-                    )
-                tones[phone_position : phone_position + phone_count] = custom_tones
+            word_positions.append(
+                (phone_position, phone_position + phone_count)
+            )
             token_position += token_count
             phone_position += phone_count
 
@@ -241,6 +249,19 @@ class ToneGenerator:
             or phone_position != len(phones) - 1
         ):
             raise RuntimeError("文全体の単語・音素の対応付けに失敗しました")
+
+        for surface, surface_words, custom_tones in tone_entries:
+            word_count = len(surface_words)
+            for start in range(len(words) - word_count + 1):
+                if words[start : start + word_count] != surface_words:
+                    continue
+                phone_start = word_positions[start][0]
+                phone_end = word_positions[start + word_count - 1][1]
+                if len(custom_tones) != phone_end - phone_start:
+                    raise ValueError(
+                        f"{surface}のtoneを生成音素に対応付けできません"
+                    )
+                tones[phone_start:phone_end] = custom_tones
         return tones
 
     def _generate_english(self, text: str) -> list[int]:

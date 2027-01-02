@@ -18,8 +18,10 @@ request JSONは`project_id`と`text`を含みます。`language`は`JP`または
 共有キャッシュには入りません。
 
 日本語CSVの列は`surface,reading,pronunciation,tone,priority`です。
-`reading`は必須、`pronunciation`は省略時に`reading`を使います。`tone`は任意の
-モーラtone配列（0/1）をJSON配列文字列で指定します。`priority`は既定値5です。
+`reading`は省略でき、省略時はStyle-Bert-VITS2が選んだ読みを維持します。
+`pronunciation`を指定する場合は`reading`も指定してください。`tone`は任意の
+モーラtone配列（0/1）をJSON配列文字列で指定します。readingを省略したtone-only項目は、
+G2Pが選んだ読みのモーラ数に合うtoneを指定します。`priority`は既定値5です。
 英語CSVの列は`surface,pronunciation,tone`です。`pronunciation`は`phonemes`と
 `stress`を持つJSONオブジェクト、`tone`は任意の音素tone配列（0〜3）です。
 

@@ -8,6 +8,47 @@ from tone_generator import ToneGenerator
 
 
 class ToneGeneratorTests(unittest.TestCase):
+    def test_tone_only_japanese_entry_keeps_g2p_reading(self) -> None:
+        generator = ToneGenerator(
+            Languages.JP,
+            {"今日は": {"surface": "今日は", "tone": [0, 1, 0]}},
+        )
+
+        with (
+            patch(
+                "tone_generator.japanese_g2p.g2p",
+                return_value=(
+                    ["_", "k", "y", "o", "w", "a", "_"],
+                    [0] * 7,
+                    [1, 3, 2, 1],
+                ),
+            ),
+            patch(
+                "tone_generator.japanese_g2p.text_to_sep_kata",
+                return_value=(["今日", "は"], ["キョー", "ワ"]),
+            ) as text_to_sep_kata,
+            patch(
+                "tone_generator.bert_models.load_tokenizer",
+                return_value=unittest.mock.Mock(
+                    tokenize=lambda _word: ["token"]
+                ),
+            ),
+            patch(
+                "tone_generator._mora_tones_to_phone_tones",
+                return_value=[1, 0, 1, 1, 0],
+            ) as convert_tones,
+            patch("tone_generator.pyopenjtalk.mecab_dict_index") as compile_dict,
+        ):
+            result = generator.generate("今日は")
+
+        self.assertEqual(result, [0, 1, 0, 1, 1, 0, 0])
+        self.assertEqual(text_to_sep_kata.call_count, 2)
+        self.assertEqual(
+            convert_tones.call_args.args[0],
+            "キョーワ",
+        )
+        compile_dict.assert_not_called()
+
     def test_japanese_user_dictionary_is_compiled_and_used(self) -> None:
         generator = ToneGenerator(
             Languages.JP,

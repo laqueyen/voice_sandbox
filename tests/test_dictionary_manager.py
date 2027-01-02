@@ -128,6 +128,29 @@ class DictionaryManagerTests(unittest.TestCase):
         )
         self.assertEqual(english.entries["hello"]["tone"], [0, 2])
 
+    def test_accepts_japanese_tone_without_reading(self) -> None:
+        (self.dictionary_dir / "common.jp.csv").write_text(
+            "surface,tone\nこんにちは,\"[0, 1, 0, 1, 0]\"\n",
+            encoding="utf-8",
+        )
+        with patch("dictionary_manager.ToneGenerator", FakeToneGenerator):
+            manager = DictionaryManager(self.dictionary_dir)
+            generator = manager.get_tonegenerator("project-a", Languages.JP)
+
+        entry = generator.entries["こんにちは"]
+        self.assertNotIn("reading", entry)
+        self.assertEqual(entry["tone"], [0, 1, 0, 1, 0])
+
+    def test_pronunciation_without_reading_is_rejected(self) -> None:
+        with patch("dictionary_manager.ToneGenerator", FakeToneGenerator):
+            manager = DictionaryManager(self.dictionary_dir)
+            with self.assertRaisesRegex(ValueError, "pronunciationを指定する場合"):
+                manager.update_project(
+                    "project-a",
+                    Languages.JP,
+                    [{"surface": "今日は", "pronunciation": "コンニチワ"}],
+                )
+
 
 if __name__ == "__main__":
     unittest.main()

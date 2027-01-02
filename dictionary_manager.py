@@ -161,8 +161,6 @@ class DictionaryManager:
             reader = csv.DictReader(file)
             if not reader.fieldnames or "surface" not in reader.fieldnames:
                 raise ValueError(f"{path}にsurface列が必要です")
-            if language == Languages.JP and "reading" not in reader.fieldnames:
-                raise ValueError(f"{path}にreading列が必要です")
             rows = list(reader)
         return self._normalize_entries(language, rows)
 
@@ -226,19 +224,24 @@ class DictionaryManager:
             entry: DictionaryEntry = {"surface": surface}
             if language == Languages.JP:
                 reading = row.get("reading")
-                if not isinstance(reading, str) or not reading.strip():
-                    raise ValueError(f"{surface}にreadingが必要です")
-                entry["reading"] = reading.strip()
+                if isinstance(reading, str) and reading.strip():
+                    entry["reading"] = reading.strip()
                 pronunciation = row.get("pronunciation")
                 if isinstance(pronunciation, str) and pronunciation.strip():
                     entry["pronunciation"] = pronunciation.strip()
                 elif isinstance(pronunciation, Mapping):
                     entry["pronunciation"] = dict(pronunciation)
+                if "pronunciation" in entry and "reading" not in entry:
+                    raise ValueError(
+                        f"{surface}にpronunciationを指定する場合はreadingが必要です"
+                    )
                 tone = _parse_json_value(row.get("tone"))
                 if tone is not None:
                     if not isinstance(tone, list):
                         raise ValueError(f"{surface}のtoneは配列が必要です")
                     entry["tone"] = tone
+                if "reading" not in entry and "tone" not in entry:
+                    raise ValueError(f"{surface}にはreadingまたはtoneが必要です")
                 priority = row.get("priority", 5)
                 entry["priority"] = int(priority) if priority not in (None, "") else 5
             else:
