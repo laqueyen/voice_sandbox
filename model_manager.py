@@ -4,6 +4,7 @@ from pathlib import Path
 from threading import RLock
 
 from huggingface_hub import snapshot_download
+import torch
 from style_bert_vits2.constants import Languages
 from style_bert_vits2.nlp import bert_models
 from style_bert_vits2.tts_model import TTSModel, TTSModelHolder
@@ -104,12 +105,16 @@ class ModelManager:
 
     @classmethod
     def load_japanese_bert(cls) -> None:
-        bert_models.load_model(Languages.JP, JAPANESE_BERT_REPO)
+        bert_models.load_model(Languages.JP, JAPANESE_BERT_REPO).to(
+            dtype=torch.float32
+        )
         bert_models.load_tokenizer(Languages.JP, JAPANESE_BERT_REPO)
 
     @classmethod
     def load_english_bert(cls) -> None:
-        bert_models.load_model(Languages.EN, ENGLISH_BERT_REPO)
+        bert_models.load_model(Languages.EN, ENGLISH_BERT_REPO).to(
+            dtype=torch.float32
+        )
         bert_models.load_tokenizer(Languages.EN, ENGLISH_BERT_REPO)
 
     @classmethod

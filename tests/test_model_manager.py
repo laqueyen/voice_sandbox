@@ -2,7 +2,10 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, call, patch
+
+import torch
+from style_bert_vits2.constants import Languages
 
 from model_manager import ModelManager
 
@@ -170,6 +173,35 @@ class ModelManagerTests(unittest.TestCase):
         self.assertEqual(
             download_mock.call_args_list[1].kwargs["repo_id"],
             "ku-nlp/deberta-v2-large-japanese-char-wwm",
+        )
+
+    def test_bert_models_are_converted_to_float32_for_inference(self) -> None:
+        bert_model = Mock()
+        with (
+            patch(
+                "model_manager.bert_models.load_model",
+                return_value=bert_model,
+            ) as load_model,
+            patch("model_manager.bert_models.load_tokenizer") as load_tokenizer,
+        ):
+            ModelManager.load_japanese_bert()
+            ModelManager.load_english_bert()
+
+        self.assertEqual(
+            bert_model.to.call_args_list,
+            [
+                call(dtype=torch.float32),
+                call(dtype=torch.float32),
+            ],
+        )
+        self.assertEqual(load_model.call_count, 2)
+        self.assertEqual(load_tokenizer.call_count, 2)
+        self.assertEqual(
+            load_model.call_args_list,
+            [
+                call(Languages.JP, "ku-nlp/deberta-v2-large-japanese-char-wwm"),
+                call(Languages.EN, "microsoft/deberta-v3-large"),
+            ],
         )
 
 

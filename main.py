@@ -9,11 +9,9 @@ from typing import Any
 
 from numpy.typing import NDArray
 from style_bert_vits2.constants import Languages
-from style_bert_vits2.tts_model import TTSModel
 
-from dictionary_manager import DictionaryManager
-from model_manager import ModelManager
-from tone_generator import ToneGenerator, normalize_language
+from tone_generator import normalize_language
+from voice_generator import VoiceGenerator
 
 
 BASE_DIR = Path(__file__).resolve().parent
@@ -36,19 +34,14 @@ def main() -> None:
 
     try:
         project_id, language, text, request_entries = load_request(args.request_path)
-        dictionary_manager = DictionaryManager(DICT_DATA_DIR)
-        tone_generator = dictionary_manager.get_tonegenerator(
+        voice_generator = VoiceGenerator(MODEL_DIR, DICT_DATA_DIR, device="cpu")
+        sample = voice_generator.generate(
+            MODEL_NAME,
             project_id,
             language,
+            text,
             request_entries,
         )
-        model_manager = ModelManager(MODEL_DIR, device="cpu")
-        model = model_manager.load_model(MODEL_NAME)
-        if language == Languages.JP:
-            ModelManager.load_japanese_bert()
-        else:
-            ModelManager.load_english_bert()
-        sample = synthesize(model, text, tone_generator, language)
     except Exception as error:
         print(f"音声生成に失敗しました: {error}", file=sys.stderr)
         raise SystemExit(1) from error
@@ -78,22 +71,6 @@ def load_request(
     ):
         raise ValueError(f"{request_path}のdictionaryはオブジェクトの配列にしてください")
     return project_id.strip(), language, text.strip(), raw_entries
-
-
-def synthesize(
-    model: TTSModel,
-    text: str,
-    tone_generator: ToneGenerator,
-    language: Languages,
-) -> tuple[int, NDArray[Any]]:
-    with tone_generator.activate():
-        tones = tone_generator.generate(text)
-        return model.infer(
-            text=text,
-            language=language,
-            line_split=False,
-            given_tone=tones,
-        )
 
 
 def play_wav(sample_rate: int, audio: NDArray[Any]) -> None:

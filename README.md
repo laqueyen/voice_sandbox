@@ -23,14 +23,9 @@ request JSONは`project_id`と`text`を含みます。`language`は`JP`または
 英語CSVの列は`surface,pronunciation,tone`です。`pronunciation`は`phonemes`と
 `stress`を持つJSONオブジェクト、`tone`は任意の音素tone配列（0〜3）です。
 
-`DictionaryManager`は共通・プロジェクト辞書を合成して`ToneGenerator`をキャッシュします。
-`update_common()`と`update_project()`は辞書ファイルを置き換え、該当する生成器を再ビルドします。
-日本語のユーザー辞書は`pyopenjtalk.mecab_dict_index`でコンパイルし、
-Style-Bert-VITS2のG2Pをtone生成に使います。合成時は`ToneGenerator.activate()`の中で
-`generate()`と`TTSModel.infer()`を実行し、両方に同じ辞書を適用します。
-
-モデルは`ModelManager(model_dir, device="cpu", max_cache_size=1)`で管理します。
-`list_models()`で一覧を取得し、`load_model()`にはモデル名またはモデルファイルを指定します。
-`reload()`はモデル一覧を再取得し、キャッシュを空にします。
-モデルやBERT tokenizerのダウンロードは明示的に実行します。
+`VoiceGenerator(model_dir, dictionary_dir, device="cpu")`が`ModelManager`と
+`DictionaryManager`を保持します。`generate(model_identifier, project_id, language, text,
+request_entries)`でモデルと辞書を取得し、tone生成から推論までを実行して
+サンプルレートと音声波形を返します。共通・プロジェクト辞書は`DictionaryManager`が管理し、
+モデルやBERTのダウンロードは明示的に実行します。
 
